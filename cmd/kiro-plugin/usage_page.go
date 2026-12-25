@@ -126,6 +126,7 @@ var usagePageTextPacks = map[string]usagePageText{
 		"auth_api_key":          "API key",
 		"auth_external_idp":     "External identity provider",
 		"auth_imported":         "Imported credential",
+		"auth_social":           "Social login",
 		"err_no_buckets":        "Kiro did not return a usage bucket for this account.",
 		"err_list_failed":       "CLIProxyAPI could not list connected accounts.",
 		"err_rejected":          "Kiro rejected this session. Sign in again.",
@@ -228,6 +229,7 @@ var usagePageTextPacks = map[string]usagePageText{
 		"auth_api_key":          "API key",
 		"auth_external_idp":     "Nhà cung cấp danh tính ngoài",
 		"auth_imported":         "Credential nhập vào",
+		"auth_social":           "Đăng nhập mạng xã hội",
 		"err_no_buckets":        "Kiro không trả về hạn mức nào cho tài khoản này.",
 		"err_list_failed":       "CLIProxyAPI không liệt kê được các tài khoản đã kết nối.",
 		"err_rejected":          "Kiro từ chối phiên này. Hãy đăng nhập lại.",
@@ -330,6 +332,7 @@ var usagePageTextPacks = map[string]usagePageText{
 		"auth_api_key":          "API key",
 		"auth_external_idp":     "外部身份提供商",
 		"auth_imported":         "导入的凭证",
+		"auth_social":           "社交登录",
 		"err_no_buckets":        "Kiro 未返回该账户的用量数据。",
 		"err_list_failed":       "CLIProxyAPI 无法列出已连接的账户。",
 		"err_rejected":          "Kiro 拒绝了此会话。请重新登录。",
@@ -349,6 +352,7 @@ var usageAuthMethodTextKeys = map[string]string{
 	"api_key":      "auth_api_key",
 	"external_idp": "auth_external_idp",
 	"imported":     "auth_imported",
+	"social":       "auth_social",
 }
 
 // resolveUsageLang accepts only known values: the language comes from the
@@ -698,6 +702,8 @@ func usageSignInMethod(method string) string {
 	switch normalized := strings.ToLower(strings.TrimSpace(method)); normalized {
 	case "builder-id", "idc", "api_key", "external_idp":
 		return normalized
+	case "social":
+		return socialJSONMethod
 	default:
 		return ""
 	}

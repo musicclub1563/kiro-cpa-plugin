@@ -338,12 +338,16 @@ type usageCredential struct {
 func credentialUsageLock(token *kiroauth.KiroTokenData, fallback string) *sync.Mutex {
 	key := strings.TrimSpace(fallback)
 	if token != nil {
-		if strings.TrimSpace(token.ClientIDHash) != "" {
-			key = token.ClientIDHash
-		} else if strings.TrimSpace(token.ClientID) != "" {
-			key = token.ClientID
-		} else if strings.TrimSpace(token.StartURL) != "" {
-			key = token.StartURL
+		if value := strings.TrimSpace(token.AWSUserID); value != "" {
+			key = "user:" + strings.ToLower(value)
+		} else if looksLikeEmail(token.Email) {
+			key = "email:" + strings.ToLower(strings.TrimSpace(token.Email))
+		} else if value := strings.TrimSpace(token.ClientIDHash); value != "" {
+			key = value
+		} else if value := strings.TrimSpace(token.RefreshToken); value != "" {
+			key = "refresh:" + stableCredentialHash(value)
+		} else if value := strings.TrimSpace(token.ClientID); value != "" {
+			key = value
 		}
 	}
 	if key == "" {
@@ -722,14 +726,25 @@ func resolveUsageCredentials(entries []pluginapi.HostAuthFileEntry) []usageCrede
 
 func usageCredentialKey(token *kiroauth.KiroTokenData, authIndex, name string) string {
 	if token != nil {
+		// ProfileArn and OAuth ClientID are shared across accounts (every Kiro
+		// social login carries the same public social profile ARN, enterprise
+		// accounts share their organisation profile ARN and Entra client ID, and
+		// multiple logins on one machine can share a cached OIDC device client).
+		// Key only on identifiers that belong to a single account or session.
+		if value := strings.TrimSpace(token.AWSUserID); value != "" {
+			return "user:" + strings.ToLower(value)
+		}
+		if looksLikeEmail(token.Email) {
+			return "email:" + stableCredentialHash(strings.ToLower(strings.TrimSpace(token.Email)))
+		}
+		if value := strings.TrimSpace(token.RefreshToken); value != "" {
+			return "refresh:" + stableCredentialHash(value)
+		}
 		if value := strings.TrimSpace(token.ClientIDHash); value != "" {
 			return "oidc:" + strings.ToLower(value)
 		}
-		if value := strings.TrimSpace(token.ClientID); value != "" {
-			return "client:" + stableCredentialHash(value)
-		}
-		if value := strings.TrimSpace(token.ProfileArn); value != "" {
-			return "profile:" + stableCredentialHash(value)
+		if value := strings.TrimSpace(token.AccessToken); value != "" {
+			return "token:" + stableCredentialHash(value)
 		}
 	}
 	if value := strings.TrimSpace(authIndex); value != "" {

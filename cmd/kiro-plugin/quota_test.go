@@ -2,9 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginabi"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
 )
 
 func callQuota(t *testing.T, method string, request any) envelope {
@@ -118,5 +124,63 @@ func TestQuotaFromUsageMapsEveryPool(t *testing.T) {
 	}
 	if money := quotaMoney("k", "l", 1, "credits"); money.Format != "number" || money.Currency != "" {
 		t.Fatalf("a non-ISO code was marked as currency: %+v", money)
+	}
+}
+
+// Multiple social accounts share Kiro's public social profile ARN. Fetching
+// quota for two social accounts inside usageRefreshFloor must query each
+// account separately instead of returning the first account's cached quota.
+func TestQuotaFetchIsolatesSocialAccountsSharingPublicProfileARN(t *testing.T) {
+	originalHostCall, originalHTTPClient, originalNow := usageHostCall, usageHTTPClient, usageNow
+	t.Cleanup(func() {
+		usageHostCall, usageHTTPClient, usageNow = originalHostCall, originalHTTPClient, originalNow
+		resetUsageState()
+	})
+	resetUsageState()
+	now := time.Date(2026, 12, 26, 3, 0, 0, 0, time.UTC)
+	usageNow = func() time.Time { return now }
+	const sharedProfile = "arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK"
+	documents := map[string]map[string]any{
+		"s1": {"type": "kiro", "authMethod": "social", "provider": "Google", "email": "one@gmail.test", "accessToken": "tok-1", "refreshToken": "ref-1", "profileArn": sharedProfile, "region": "us-east-1", "expiresAt": now.Add(time.Hour).Format(time.RFC3339)},
+		"s2": {"type": "kiro", "authMethod": "social", "provider": "Google", "email": "two@gmail.test", "accessToken": "tok-2", "refreshToken": "ref-2", "profileArn": sharedProfile, "region": "us-east-1", "expiresAt": now.Add(time.Hour).Format(time.RFC3339)},
+	}
+	usageHostCall = func(method string, request []byte) ([]byte, error) {
+		if method != pluginabi.MethodHostAuthGet {
+			return errorEnvelope("unexpected", method), nil
+		}
+		var get pluginapi.HostAuthGetRequest
+		_ = json.Unmarshal(request, &get)
+		raw, _ := json.Marshal(documents[get.AuthIndex])
+		return okEnvelope(pluginapi.HostAuthGetResponse{AuthIndex: get.AuthIndex, Name: "kiro-social-" + get.AuthIndex + ".json", JSON: raw})
+	}
+	var mu sync.Mutex
+	calls := 0
+	usageHTTPClient = func(string) httpDoer {
+		return httpDoerFunc(func(request *http.Request) (*http.Response, error) {
+			mu.Lock()
+			calls++
+			mu.Unlock()
+			used := "5"
+			if request.Header.Get("Authorization") == "Bearer tok-2" {
+				used = "35"
+			}
+			body := `{"subscriptionInfo":{"subscriptionTitle":"KIRO FREE"},"usageBreakdownList":[{"displayNamePlural":"Credits","currentUsageWithPrecision":` + used + `,"usageLimitWithPrecision":50}]}`
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+	}
+
+	first := callQuota(t, methodQuotaFetch, map[string]string{"auth_index": "s1"})
+	second := callQuota(t, methodQuotaFetch, map[string]string{"auth_index": "s2"})
+	if !first.OK || !second.OK {
+		t.Fatalf("quota.fetch results = %+v / %+v", first, second)
+	}
+	var q1, q2 quotaFetchResponse
+	_ = json.Unmarshal(first.Result, &q1)
+	_ = json.Unmarshal(second.Result, &q2)
+	if calls != 2 {
+		t.Fatalf("quota.fetch made %d upstream calls for two social accounts, want 2", calls)
+	}
+	if q1.Groups[0].Buckets[0].Description != "5 / 50" || q2.Groups[0].Buckets[0].Description != "35 / 50" {
+		t.Fatalf("social quotas collided: s1=%q s2=%q", q1.Groups[0].Buckets[0].Description, q2.Groups[0].Buckets[0].Description)
 	}
 }

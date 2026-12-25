@@ -2043,3 +2043,110 @@ func TestRefreshConsumesCachedIdentityAndSkipsReplacedAccounts(t *testing.T) {
 		})
 	}
 }
+
+// Every Kiro social login carries the same public social profile ARN, enterprise
+// credentials share an organisation profile ARN and Entra client ID, and two
+// logins on one machine can share a cached OIDC device client. None of those
+// shared fields may collapse distinct accounts into one row on the usage page.
+func TestCollectUsageAccountsKeepsDistinctAccountsSharingProfileOrClient(t *testing.T) {
+	originalHostCall, originalHTTPClient, originalNow := usageHostCall, usageHTTPClient, usageNow
+	t.Cleanup(func() {
+		usageHostCall, usageHTTPClient, usageNow = originalHostCall, originalHTTPClient, originalNow
+		resetUsageState()
+	})
+	resetUsageState()
+	now := time.Date(2026, 12, 26, 3, 0, 0, 0, time.UTC)
+	usageNow = func() time.Time { return now }
+	const (
+		sharedSocialProfile = "arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK"
+		sharedOrgProfile    = "arn:aws:codewhisperer:us-east-1:123456789012:profile/ORGSHARED"
+	)
+	expires := now.Add(time.Hour).Format(time.RFC3339)
+	tokens := map[string]*kiroauth.KiroTokenData{
+		"social-1":   {AuthMethod: "social", Provider: "Google", Email: "betty@gmail.test", AccessToken: "social-access-1", RefreshToken: "social-refresh-1", ProfileArn: sharedSocialProfile, Region: "us-east-1", ExpiresAt: expires},
+		"social-2":   {AuthMethod: "social", Provider: "Google", Email: "blaise@gmail.test", AccessToken: "social-access-2", RefreshToken: "social-refresh-2", ProfileArn: sharedSocialProfile, Region: "us-east-1", ExpiresAt: expires},
+		"social-3":   {AuthMethod: "social", Provider: "Github", AccessToken: "social-access-3", RefreshToken: "social-refresh-3", ProfileArn: sharedSocialProfile, Region: "us-east-1", ExpiresAt: expires},
+		"imported-1": {AuthMethod: "imported", Provider: "CLIProxyAPI", AccessToken: "imp-access-1", RefreshToken: "aorAAAAAG-1", ProfileArn: sharedOrgProfile, Region: "us-east-1", ExpiresAt: expires},
+		"imported-2": {AuthMethod: "imported", Provider: "CLIProxyAPI", AccessToken: "imp-access-2", RefreshToken: "aorAAAAAG-2", ProfileArn: sharedOrgProfile, Region: "us-east-1", ExpiresAt: expires},
+		"idp-1":      {AuthMethod: "external_idp", Provider: "CLIProxyAPI", Email: "alice@corp.test", ClientID: "shared-entra-app", AccessToken: "idp-access-1", RefreshToken: "idp-refresh-1", ProfileArn: sharedOrgProfile, TokenEndpoint: "https://login.microsoftonline.com/common/oauth2/v2.0/token", Scopes: "openid", Region: "us-east-1", ExpiresAt: expires},
+		"idp-2":      {AuthMethod: "external_idp", Provider: "CLIProxyAPI", Email: "bob@corp.test", ClientID: "shared-entra-app", AccessToken: "idp-access-2", RefreshToken: "idp-refresh-2", ProfileArn: sharedOrgProfile, TokenEndpoint: "https://login.microsoftonline.com/common/oauth2/v2.0/token", Scopes: "openid", Region: "us-east-1", ExpiresAt: expires},
+		"device-1":   {AuthMethod: "builder-id", ClientID: "shared-device", ClientIDHash: "shared-device-hash", AWSUserID: "d-1.11111111-aaaa", AccessToken: "dev-access-1", RefreshToken: "dev-refresh-1", StartURL: "https://view.awsapps.com/start", Region: "us-east-1", ExpiresAt: expires},
+		"device-2":   {AuthMethod: "builder-id", ClientID: "shared-device", ClientIDHash: "shared-device-hash", AWSUserID: "d-1.22222222-bbbb", AccessToken: "dev-access-2", RefreshToken: "dev-refresh-2", StartURL: "https://view.awsapps.com/start", Region: "us-east-1", ExpiresAt: expires},
+	}
+	entries := []pluginapi.HostAuthFileEntry{
+		{AuthIndex: "social-1", Name: "kiro-social-betty-gmail-test.json", Provider: "kiro"},
+		{AuthIndex: "social-2", Name: "kiro-social-blaise-gmail-test.json", Provider: "kiro"},
+		{AuthIndex: "social-3", Name: "kiro-social-noemail.json", Provider: "kiro"},
+		{AuthIndex: "imported-1", Name: "kiro-imported-1.json", Provider: "kiro"},
+		{AuthIndex: "imported-2", Name: "kiro-imported-2.json", Provider: "kiro"},
+		{AuthIndex: "idp-1", Name: "kiro-external_idp-alice.json", Provider: "kiro"},
+		{AuthIndex: "idp-2", Name: "kiro-external_idp-bob.json", Provider: "kiro"},
+		{AuthIndex: "device-1", Name: "kiro-builder-id-11111111.json", Provider: "kiro"},
+		{AuthIndex: "device-2", Name: "kiro-builder-id-22222222.json", Provider: "kiro"},
+	}
+	usageHostCall = func(method string, request []byte) ([]byte, error) {
+		switch method {
+		case pluginabi.MethodHostAuthList:
+			return okEnvelope(hostAuthListResponse{Files: entries})
+		case pluginabi.MethodHostAuthGet:
+			var get pluginapi.HostAuthGetRequest
+			if err := json.Unmarshal(request, &get); err != nil {
+				return nil, err
+			}
+			raw, _ := json.Marshal(tokens[get.AuthIndex])
+			return okEnvelope(pluginapi.HostAuthGetResponse{AuthIndex: get.AuthIndex, Name: get.AuthIndex + ".json", JSON: raw})
+		default:
+			return errorEnvelope("unexpected", method), nil
+		}
+	}
+	var mu sync.Mutex
+	seenTokens := map[string]int{}
+	usageHTTPClient = func(string) httpDoer {
+		return httpDoerFunc(func(request *http.Request) (*http.Response, error) {
+			mu.Lock()
+			seenTokens[request.Header.Get("Authorization")]++
+			mu.Unlock()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"subscriptionInfo":{"subscriptionTitle":"KIRO FREE"},"usageBreakdownList":[{"displayNamePlural":"Credits","currentUsageWithPrecision":0,"usageLimitWithPrecision":50}]}`)),
+			}, nil
+		})
+	}
+
+	accounts := collectUsageAccounts(context.Background(), "")
+	if len(accounts) != len(entries) {
+		t.Fatalf("got %d usage accounts, want all %d distinct accounts: %+v", len(accounts), len(entries), accountNames(accounts))
+	}
+	if len(seenTokens) != len(entries) {
+		t.Fatalf("queried %d distinct upstream tokens, want %d: %v", len(seenTokens), len(entries), seenTokens)
+	}
+	if credentialUsageLock(tokens["social-1"], "social-1") == credentialUsageLock(tokens["social-2"], "social-2") {
+		t.Fatal("distinct social accounts shared a credential mutex")
+	}
+	if credentialUsageLock(tokens["device-1"], "device-1") == credentialUsageLock(tokens["device-2"], "device-2") {
+		t.Fatal("distinct Builder ID accounts on one device shared a credential mutex")
+	}
+	if kiroFileName(tokens["imported-1"]) == kiroFileName(tokens["imported-2"]) ||
+		credentialIdentity(tokens["imported-1"]) == credentialIdentity(tokens["imported-2"]) {
+		t.Fatal("anonymous imported accounts sharing a profile ARN collided in file name or identity")
+	}
+}
+
+func TestUsagePageRendersSocialAuthMethodAndSignInTarget(t *testing.T) {
+	accounts := []usageAccountView{{
+		FileName: "kiro-social-betty.json", StateKey: usageStateUnavailable, StateClass: "error",
+		ErrorKey: "err_rejected", AuthMethod: "social",
+	}}
+	page, err := renderUsagePage(newUsagePageView(accounts, usagePageOptions{Lang: usageLangZH}, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(page)
+	if !strings.Contains(html, "<dt>登录方式</dt><dd>社交登录</dd>") {
+		t.Fatalf("social auth method was not localized: %s", html)
+	}
+	if !strings.Contains(html, `data-signin="social_json"`) {
+		t.Fatalf("social account did not preselect social_json sign-in: %s", html)
+	}
+}

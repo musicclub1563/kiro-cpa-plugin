@@ -941,8 +941,16 @@ func kiroFileName(token *kiroauth.KiroTokenData) string {
 		return "kiro-" + method + "-" + id + ".json"
 	}
 	id := sanitize(token.ClientIDHash)
+	if id == "" && strings.TrimSpace(token.RefreshToken) != "" {
+		hash := sha256.Sum256([]byte(strings.TrimSpace(token.RefreshToken)))
+		id = hex.EncodeToString(hash[:])
+	}
 	if id == "" && token.ClientID != "" {
 		hash := sha256.Sum256([]byte(token.ClientID))
+		id = hex.EncodeToString(hash[:])
+	}
+	if id == "" && strings.TrimSpace(token.AccessToken) != "" {
+		hash := sha256.Sum256([]byte(strings.TrimSpace(token.AccessToken)))
 		id = hex.EncodeToString(hash[:])
 	}
 	if len(id) > 12 {
@@ -1125,16 +1133,20 @@ func credentialIdentity(token *kiroauth.KiroTokenData) string {
 		return identity
 	}
 	fingerprint := strings.TrimSpace(token.ClientIDHash)
+	if fingerprint == "" && strings.TrimSpace(token.RefreshToken) != "" {
+		hash := sha256.Sum256([]byte(strings.TrimSpace(token.RefreshToken)))
+		fingerprint = hex.EncodeToString(hash[:])
+	}
 	if fingerprint == "" && token.ClientID != "" {
 		hash := sha256.Sum256([]byte(token.ClientID))
 		fingerprint = hex.EncodeToString(hash[:])
 	}
-	if fingerprint == "" && token.ProfileArn != "" {
-		hash := sha256.Sum256([]byte(token.ProfileArn))
+	if fingerprint == "" && strings.TrimSpace(token.AccessToken) != "" {
+		hash := sha256.Sum256([]byte(strings.TrimSpace(token.AccessToken)))
 		fingerprint = hex.EncodeToString(hash[:])
 	}
-	if fingerprint == "" && isAPIKeyCredential(token) && token.AccessToken != "" {
-		hash := sha256.Sum256([]byte(token.AccessToken))
+	if fingerprint == "" && token.ProfileArn != "" {
+		hash := sha256.Sum256([]byte(token.ProfileArn))
 		fingerprint = hex.EncodeToString(hash[:])
 	}
 	if fingerprint != "" {

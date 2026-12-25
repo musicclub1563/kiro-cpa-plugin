@@ -25,7 +25,7 @@ jobs:
   test:
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -229,7 +229,7 @@ jobs:
             "kiro-ha_${version}_linux_${GOARCH}.zip.sha256" \
             --repo "$GITHUB_REPOSITORY" --clobber
 
-  # macos-latest is an arm64 runner; clang builds the amd64 library from the
+  # macos-15 is an arm64 runner; clang builds the amd64 library from the
   # same host with -arch x86_64, so both store archives come from one image.
   darwin:
     needs: prepare-release
@@ -240,7 +240,7 @@ jobs:
             clang_arch: arm64
           - arch: amd64
             clang_arch: x86_64
-    runs-on: macos-latest
+    runs-on: macos-15
     permissions:
       contents: write
     env:
